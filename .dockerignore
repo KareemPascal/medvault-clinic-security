@@ -1,0 +1,65 @@
+# ============================================
+# .dockerignore - Prevent sensitive files from
+# leaking into Docker build context
+# ============================================
+
+# Dependencies (rebuilt inside container)
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment files with secrets
+.env
+.env.*
+*.env
+firebase.env
+
+# Git
+.git
+.gitignore
+
+# IDE / Editor
+.vscode
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.DS_Store
+
+# Build output (rebuilt inside container)
+dist
+dist-ssr
+build
+
+# Documentation (not needed in production image)
+README.md
+DOCUMENTATION.md
+LICENSE
+*.md
+
+# Preview screenshots
+preview/
+
+# Claude workspace
+.claude/
+
+# Security rules (should not be in production image)
+firestore-rules.txt
+firestore-indexes.json
+env.example.txt
+
+# Test files
+*.test.js
+*.test.jsx
+*.spec.js
+*.spec.jsx
+__tests__/
+coverage/
+
+# Docker files (prevent recursive inclusion)
+Dockerfile
+docker-compose*.yml
+.dockerignore

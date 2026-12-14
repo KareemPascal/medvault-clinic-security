@@ -1,0 +1,17 @@
+Copyright (c) 2026 Kareem Zakaria. All rights reserved.
+
+This repository is a security-hardened derivative of "clinic-management-system"
+by Dhruv Patel (https://github.com/dhruvpatel16120/clinic-management-system),
+which is licensed under the MIT License. The original MIT notice is preserved
+in LICENSE-UPSTREAM-MIT and continues to apply to the portions of the code that
+originate from that project.
+
+All additions and modifications (including, without limitation, src/utils/*,
+src/__tests__/*, rules-tests/*, firestore-rules.txt, nginx/*, Dockerfile,
+docker-compose.yml, .github/workflows/* and docs/*) are published for
+portfolio and evaluation purposes only. No license is granted to copy, modify,
+distribute, or otherwise use them, including submitting them, or work derived
+from them, as part of any academic coursework, assignment, or examination.
+
+To request permission for any other use, contact the author through GitHub:
+https://github.com/Kareemzakaria

@@ -1,0 +1,48 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Environment files with secrets
+.env
+.env.*
+*.env
+firebase.env
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Docker
+docker-compose.override.yml
+
+# SSL certificates (generated, not committed)
+ssl/*.pem
+
+# Firebase emulator / CLI
+firestore-debug.log
+firebase-debug.log
+ui-debug.log
+.firebase/
+.firebaserc
+
+# Local tooling
+.claude/
+.uv-cache/
+.uv-python/

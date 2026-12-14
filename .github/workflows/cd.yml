@@ -1,0 +1,143 @@
+# ============================================
+# CD Pipeline — Secure Deployment
+# Clinic Management System
+# ============================================
+
+name: CD — Deploy to Production
+
+# Manual trigger only: this is a portfolio copy without a production host.
+# Run from the Actions tab once DEPLOY_* secrets and a `production`
+# environment (with required reviewers) are configured.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # ---- Job 1: Run CI first ----
+  ci:
+    name: CI Checks
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  # ---- Job 2: Build & Push Container Image ----
+  build-and-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: ci
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VITE_FIREBASE_API_KEY=${{ secrets.VITE_FIREBASE_API_KEY }}
+            VITE_FIREBASE_AUTH_DOMAIN=${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+            VITE_FIREBASE_PROJECT_ID=${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+            VITE_FIREBASE_STORAGE_BUCKET=${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+            VITE_FIREBASE_MESSAGING_SENDER_ID=${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+            VITE_FIREBASE_APP_ID=${{ secrets.VITE_FIREBASE_APP_ID }}
+
+      - name: Scan pushed image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (pinned to commit SHA)
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          format: table
+          severity: CRITICAL,HIGH
+          exit-code: 1
+
+  # ---- Job 3: Deploy ----
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build-and-push
+    environment: production
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            cd /opt/clinic-app
+            docker compose pull
+            docker compose up -d --remove-orphans
+            docker compose exec clinic-app wget --spider -q http://localhost:8080/health
+            echo "Deployment successful"
+
+  # ---- Job 4: Post-Deploy Security Checks ----
+  post-deploy-checks:
+    name: Post-Deploy Security Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: deploy
+
+    steps:
+      - name: Check HTTPS and security headers
+        env:
+          SITE_URL: ${{ secrets.PRODUCTION_URL }}
+        run: |
+          if [ -z "$SITE_URL" ]; then
+            echo "SKIP: No PRODUCTION_URL secret configured"
+            exit 0
+          fi
+
+          echo "=== Checking HSTS ==="
+          curl -sI "$SITE_URL" | grep -i "strict-transport-security" || echo "WARN: HSTS not found"
+
+          echo "=== Checking CSP ==="
+          curl -sI "$SITE_URL" | grep -i "content-security-policy" || echo "WARN: CSP not found"
+
+          echo "=== Checking X-Frame-Options ==="
+          curl -sI "$SITE_URL" | grep -i "x-frame-options" || echo "WARN: X-Frame-Options not found"
+
+          echo "=== Checking unsafe-inline NOT in script-src ==="
+          csp=$(curl -sI "$SITE_URL" | grep -i "content-security-policy")
+          if echo "$csp" | grep -q "script-src.*unsafe-inline"; then
+            echo "FAIL: unsafe-inline found in script-src"
+            exit 1
+          fi
+          echo "PASS: No unsafe-inline in script-src"
+
+          echo "=== Checking no source maps accessible ==="
+          status=$(curl -sI "$SITE_URL/assets/index.js.map" -o /dev/null -w "%{http_code}")
+          if [ "$status" = "200" ]; then
+            echo "FAIL: Source maps publicly accessible"
+            exit 1
+          fi
+          echo "PASS: Source maps blocked (HTTP $status)"

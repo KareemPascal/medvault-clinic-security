@@ -1,0 +1,81 @@
+# ============================================
+# Docker Compose - Secure Production Deployment
+# Clinic Management System
+# ============================================
+
+services:
+  clinic-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Firebase config injected at build time via .env file
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID}
+        VITE_FIREBASE_MEASUREMENT_ID: ${VITE_FIREBASE_MEASUREMENT_ID}
+    container_name: clinic-app
+    restart: unless-stopped
+    ports:
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - ./ssl:/etc/nginx/ssl:ro
+
+    # --- Security Hardening ---
+    security_opt:
+      # Prevent privilege escalation
+      - no-new-privileges:true
+    # Drop all Linux capabilities (nginx doesn't need any as non-root)
+    cap_drop:
+      - ALL
+    # Read-only root filesystem
+    read_only: true
+    # Writable volumes only where needed (uid/gid=1001 matches appuser)
+    tmpfs:
+      - /var/run:uid=1001,gid=1001,size=1M
+      - /var/cache/nginx:uid=1001,gid=1001,size=10M
+      - /var/log/nginx:uid=1001,gid=1001,size=5M
+      - /tmp:uid=1001,gid=1001,size=5M
+
+    # --- Resource Limits ---
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+        reservations:
+          cpus: "0.25"
+          memory: 64M
+
+    # --- Health Check ---
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    # --- Networking ---
+    networks:
+      - clinic-network
+
+    # --- Logging ---
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+        tag: "clinic-app"
+
+networks:
+  clinic-network:
+    driver: bridge
+    # Software firewall measure: disable inter-container communication
+    # ICC=false prevents containers from reaching each other directly,
+    # enforcing network isolation at the Docker bridge level
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "false"

@@ -1,0 +1,194 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Helper Functions ----
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function staffPath() {
+      return /databases/$(database)/documents/staffData/$(request.auth.uid);
+    }
+
+    // A signed-in account is NOT staff until an administrator sets
+    // approved == true from the Firebase console / Admin SDK. Clients can never
+    // write that flag (see staffData rules), so self-signup cannot grant access.
+    // Email verification is enforced here, server-side, not just in the UI.
+    function isApprovedStaff() {
+      return isAuthenticated()
+        && request.auth.token.email_verified == true
+        && exists(staffPath())
+        && get(staffPath()).data.approved == true;
+    }
+
+    function isDoctor() {
+      return isApprovedStaff() && get(staffPath()).data.role == 'doctor';
+    }
+
+    function isReceptionist() {
+      return isApprovedStaff() && get(staffPath()).data.role == 'receptionist';
+    }
+
+    // ---- Digital signatures ----
+    // A signature, once present, can never be removed (so a signed record
+    // can't be downgraded to "unsigned"). Whoever (re)signs must record
+    // themselves as the signer, so a different user can't re-sign tampered
+    // data under someone else's name or silently under their own.
+    function signatureKept() {
+      return !('digitalSignature' in resource.data)
+        || 'digitalSignature' in request.resource.data;
+    }
+
+    function signerIsCallerIfChanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys()
+               .hasAny(['digitalSignature', 'signedBy'])
+        || request.resource.data.signedBy == request.auth.uid;
+    }
+
+    function signerIsCallerOnCreate() {
+      return !('digitalSignature' in request.resource.data)
+        || request.resource.data.signedBy == request.auth.uid;
+    }
+
+    // ---- staffData: user profiles ----
+    // Read:   own profile (also while pending), or any approved staff (doctor lists).
+    // Create: only your own doc, requesting a valid role, and only as unapproved.
+    // Update: only bookkeeping fields of your own doc; role/approved are immutable.
+    // Delete: never from a client.
+    match /staffData/{userId} {
+      allow read: if isAuthenticated()
+        && (request.auth.uid == userId || isApprovedStaff());
+
+      allow create: if isAuthenticated()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.role in ['doctor', 'receptionist']
+        && request.resource.data.approved == false
+        && request.resource.data.keys().hasOnly([
+             'uid', 'email', 'fullName', 'role', 'approved', 'emailVerified',
+             'publicKey', 'encryptionSalt', 'createdAt', 'lastLogin']);
+
+      allow update: if isAuthenticated()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['lastLogin', 'emailVerified']);
+
+      allow delete: if false;
+    }
+
+    // ---- appointments ----
+    // Read: approved staff. Create: receptionist (required fields).
+    // Update: approved staff (doctors update status, receptionists reschedule).
+    match /appointments/{document} {
+      allow read: if isApprovedStaff();
+      allow create: if isReceptionist()
+        && request.resource.data.patientName is string
+        && request.resource.data.patientPhone is string
+        && request.resource.data.appointmentDate is string
+        && request.resource.data.doctorName is string;
+      allow update: if isApprovedStaff();
+      allow delete: if false;
+    }
+
+    // ---- prescriptions ----
+    // Create/Update: doctor only, and only their own prescriptions.
+    match /prescriptions/{document} {
+      allow read: if isApprovedStaff();
+      allow create: if isDoctor()
+        && request.resource.data.doctorId == request.auth.uid;
+      allow update: if isDoctor()
+        && resource.data.doctorId == request.auth.uid
+        && request.resource.data.doctorId == request.auth.uid
+        && signatureKept();
+      allow delete: if false;
+    }
+
+    // ---- medicines ----
+    match /medicines/{document} {
+      allow read: if isApprovedStaff();
+      allow write: if isDoctor();
+    }
+
+    // ---- invoices ----
+    match /invoices/{document} {
+      allow read: if isApprovedStaff();
+      allow create: if isReceptionist() && signerIsCallerOnCreate();
+      allow update: if isReceptionist()
+        && signatureKept()
+        && signerIsCallerIfChanged()
+        && paidInvoiceFrozen()
+        && paidOnlyWithFullPayment(document);
+      allow delete: if false;
+    }
+
+    // Once paid, an invoice is final (this also blocks double payment).
+    function paidInvoiceFrozen() {
+      return resource.data.get('status', '') != 'paid';
+    }
+
+    // Marking an invoice paid must reference a payment written in the same
+    // batch that belongs to this invoice and covers its full total.
+    function paidOnlyWithFullPayment(invoiceId) {
+      let next = request.resource.data;
+      let payPath = /databases/$(database)/documents/payments/$(next.get('paymentId', 'none'));
+      return next.get('status', '') != 'paid'
+        || (next.paymentId is string
+            && existsAfter(payPath)
+            && getAfter(payPath).data.invoiceId == invoiceId
+            && getAfter(payPath).data.amount == next.totalAmount);
+    }
+
+    // ---- payments ----
+    // Immutable financial records. A payment must be for an existing invoice,
+    // equal its total, be recorded by the caller, and be committed atomically
+    // with that invoice being marked paid (writeBatch) and pointing back at it.
+    match /payments/{paymentId} {
+      allow read: if isApprovedStaff();
+      allow create: if isReceptionist()
+        && request.resource.data.amount > 0
+        && request.resource.data.processedBy == request.auth.uid
+        && request.resource.data.invoiceId is string
+        && paymentMatchesInvoice(paymentId, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    function paymentMatchesInvoice(paymentId, pay) {
+      let invPath = /databases/$(database)/documents/invoices/$(pay.invoiceId);
+      return exists(invPath)
+        && get(invPath).data.get('status', '') != 'paid'
+        && getAfter(invPath).data.get('paymentId', '') == paymentId
+        && pay.amount == get(invPath).data.totalAmount;
+    }
+
+    // ---- patients ----
+    match /patients/{document} {
+      allow read: if isApprovedStaff();
+      allow create, update: if isReceptionist();
+      allow delete: if false;
+    }
+
+    // ---- services ----
+    match /services/{document} {
+      allow read: if isApprovedStaff();
+      allow write: if isDoctor();
+    }
+
+    // ---- auditLog ----
+    // Append-only. Any signed-in account may append (signup itself is audited),
+    // but only in its own name and with the server's clock (no backdating).
+    // Reading/editing is admin-only via the console.
+    match /auditLog/{document} {
+      allow create: if isAuthenticated()
+        && (request.resource.data.userId == request.auth.uid
+            || request.resource.data.userId == null)
+        && request.resource.data.timestamp == request.time;
+      allow read, update, delete: if false;
+    }
+
+    // ---- Default: deny all ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
