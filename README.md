@@ -1,4 +1,4 @@
-# Clinic Management System: Security Hardening
+# MedVault: Security-Hardened Clinic Management System
 
 A security engineering project that takes an open-source React + Firebase clinic
 app ([upstream, MIT](https://github.com/dhruvpatel16120/clinic-management-system))
