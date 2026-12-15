@@ -110,5 +110,5 @@ Deploy rules with `firebase deploy --only firestore:rules`. The CD workflow
 
 Base application © 2025 Dhruv Patel, MIT. See
 [LICENSE-UPSTREAM-MIT](LICENSE-UPSTREAM-MIT).
-Security hardening © 2026 Kareem Zakaria, all rights reserved. See
+Security hardening © 2026 Kareem Pascal, all rights reserved. See
 [LICENSE](LICENSE).
